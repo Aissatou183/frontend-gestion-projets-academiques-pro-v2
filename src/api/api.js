@@ -1,12 +1,11 @@
 import axios from "axios";
-import { getToken } from "./auth";
+import { getToken, logout } from "./auth";
 
 const createApi = (baseURL) => {
   const api = axios.create({
     baseURL,
-    timeout: 10000,
+    timeout: 60000,
     headers: {
-      "Content-Type": "application/json",
       Accept: "application/json",
     },
   });
@@ -19,8 +18,10 @@ const createApi = (baseURL) => {
         config.headers.Authorization = `Bearer ${token}`;
       }
 
-      console.log("API REQUEST:", config.method?.toUpperCase(), config.baseURL + config.url);
-      console.log("TOKEN:", token ? "OK" : "ABSENT");
+      // Ne pas forcer JSON pour FormData
+      if (!(config.data instanceof FormData)) {
+        config.headers["Content-Type"] = "application/json";
+      }
 
       return config;
     },
@@ -30,19 +31,17 @@ const createApi = (baseURL) => {
   api.interceptors.response.use(
     (res) => res,
     (error) => {
+      const status = error?.response?.status;
+
       const message =
         error?.response?.data?.message ||
         error?.response?.data?.error ||
         error?.message ||
         "Erreur serveur ou service indisponible";
 
-      console.error("API ERROR:", {
-        status: error?.response?.status,
-        url: error?.config?.baseURL + error?.config?.url,
-        method: error?.config?.method,
-        message,
-        data: error?.response?.data,
-      });
+      if (status === 401) {
+        logout();
+      }
 
       return Promise.reject({
         ...error,

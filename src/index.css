@@ -3260,3 +3260,28 @@ img {
   align-items: center;
   gap: 6px;
 }
+.encadreur-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.principal-badge {
+  background: #dcfce7;
+  color: #166534;
+  padding: 3px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  width: fit-content;
+}
+
+.secondary-badge {
+  background: #dbeafe;
+  color: #1d4ed8;
+  padding: 3px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  width: fit-content;
+}

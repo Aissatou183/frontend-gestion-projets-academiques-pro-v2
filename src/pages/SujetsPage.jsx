@@ -18,8 +18,24 @@ import { sujetApi } from "../api/api";
 import { getRole } from "../api/auth";
 import { Card, ErrorBox, SuccessBox, Empty } from "../components/UI";
 
+const normalizeRole = (role = "") =>
+  role.replace("ROLE_", "").trim().toUpperCase();
+
+const normalizeArray = (data) => {
+  if (Array.isArray(data)) return data;
+  if (Array.isArray(data?.content)) return data.content;
+  return [];
+};
+
+const emptyForm = {
+  titre: "",
+  domaine: "",
+  niveau: "",
+  description: "",
+};
+
 export default function SujetsPage() {
-  const role = getRole()?.replace("ROLE_", "");
+  const role = normalizeRole(getRole() || "");
 
   const [sujets, setSujets] = useState([]);
   const [search, setSearch] = useState("");
@@ -40,24 +56,13 @@ export default function SujetsPage() {
   const [motif, setMotif] = useState("");
   const [loadingAction, setLoadingAction] = useState(false);
 
-  const [form, setForm] = useState({
-    titre: "",
-    domaine: "",
-    niveau: "",
-    description: "",
-  });
+  const [form, setForm] = useState(emptyForm);
 
   const getError = (e, fallback) =>
     e?.response?.data?.message ||
     e?.response?.data?.error ||
     e?.userMessage ||
     fallback;
-
-  const normalizeArray = (data) => {
-    if (Array.isArray(data)) return data;
-    if (Array.isArray(data?.content)) return data.content;
-    return [];
-  };
 
   const load = async () => {
     setError("");
@@ -71,7 +76,12 @@ export default function SujetsPage() {
           : "/sujets";
 
       const res = await sujetApi.get(url);
-      setSujets(normalizeArray(res.data));
+
+      const data = normalizeArray(res.data).sort(
+        (a, b) => Number(b.id || 0) - Number(a.id || 0)
+      );
+
+      setSujets(data);
     } catch (e) {
       setError(getError(e, "Erreur lors du chargement des sujets."));
     }
@@ -85,22 +95,45 @@ export default function SujetsPage() {
     setCurrentPage(1);
   }, [search, filtreStatut]);
 
+  useEffect(() => {
+    if (!msg) return;
+
+    const timer = setTimeout(() => setMsg(""), 4000);
+    return () => clearTimeout(timer);
+  }, [msg]);
+
+  useEffect(() => {
+    if (!error) return;
+
+    const timer = setTimeout(() => setError(""), 6000);
+    return () => clearTimeout(timer);
+  }, [error]);
+
   const resetForm = () => {
-    setForm({
-      titre: "",
-      domaine: "",
-      niveau: "",
-      description: "",
-    });
+    setForm(emptyForm);
     setMode("CREATE");
     setEditingSujetId(null);
+  };
+
+  const closeFormModal = () => {
+    if (loadingAction) return;
+    setOpenForm(false);
+    resetForm();
+  };
+
+  const closeRejetModal = () => {
+    if (loadingAction) return;
+    setOpenRejet(false);
+    setSelectedSujetId(null);
+    setMotif("");
   };
 
   const stats = useMemo(
     () => ({
       total: sujets.length,
       propose: sujets.filter((s) => s.statut === "PROPOSE").length,
-      attente: sujets.filter((s) => s.statut === "EN_ATTENTE_VALIDATION").length,
+      attente: sujets.filter((s) => s.statut === "EN_ATTENTE_VALIDATION")
+        .length,
       valide: sujets.filter((s) => s.statut === "VALIDE").length,
       rejete: sujets.filter((s) => s.statut === "REJETE").length,
     }),
@@ -129,6 +162,12 @@ export default function SujetsPage() {
 
   const totalPages = Math.max(1, Math.ceil(sujetsFiltres.length / itemsPerPage));
 
+  useEffect(() => {
+    if (currentPage > totalPages) {
+      setCurrentPage(1);
+    }
+  }, [currentPage, totalPages]);
+
   const sujetsPage = sujetsFiltres.slice(
     (currentPage - 1) * itemsPerPage,
     currentPage * itemsPerPage
@@ -149,8 +188,39 @@ export default function SujetsPage() {
     }
   };
 
+  const ouvrirCreation = () => {
+    resetForm();
+    setOpenForm(true);
+    setError("");
+    setMsg("");
+  };
+
+  const ouvrirModification = (sujet) => {
+    if (loadingAction) return;
+
+    if (sujet.statut !== "PROPOSE" && sujet.statut !== "REJETE") {
+      setError("Seuls les sujets proposés ou rejetés peuvent être modifiés.");
+      return;
+    }
+
+    setMode("EDIT");
+    setEditingSujetId(sujet.id);
+    setForm({
+      titre: sujet.titre || "",
+      domaine: sujet.domaine || "",
+      niveau: sujet.niveau || "",
+      description: sujet.description || "",
+    });
+
+    setOpenForm(true);
+    setError("");
+    setMsg("");
+  };
+
   const enregistrerSujet = async (e) => {
     e.preventDefault();
+    if (loadingAction) return;
+
     setError("");
     setMsg("");
 
@@ -161,6 +231,11 @@ export default function SujetsPage() {
       !form.description.trim()
     ) {
       setError("Veuillez remplir tous les champs.");
+      return;
+    }
+
+    if (form.description.trim().length < 20) {
+      setError("La description doit contenir au moins 20 caractères.");
       return;
     }
 
@@ -192,29 +267,12 @@ export default function SujetsPage() {
     }
   };
 
-  const ouvrirCreation = () => {
-    resetForm();
-    setOpenForm(true);
-    setError("");
-    setMsg("");
-  };
-
-  const ouvrirModification = (sujet) => {
-    setMode("EDIT");
-    setEditingSujetId(sujet.id);
-    setForm({
-      titre: sujet.titre || "",
-      domaine: sujet.domaine || "",
-      niveau: sujet.niveau || "",
-      description: sujet.description || "",
-    });
-    setOpenForm(true);
-    setError("");
-    setMsg("");
-  };
-
   const choisir = async (id) => {
+    if (loadingAction) return;
     if (!window.confirm("Voulez-vous choisir ce sujet ?")) return;
+
+    setError("");
+    setMsg("");
 
     try {
       setLoadingAction(true);
@@ -229,9 +287,16 @@ export default function SujetsPage() {
   };
 
   const valider = async (id) => {
-    if (!window.confirm("Voulez-vous valider ce sujet et créer l’encadrement ?")) {
+    if (loadingAction) return;
+
+    if (
+      !window.confirm("Voulez-vous valider ce sujet et créer l’encadrement ?")
+    ) {
       return;
     }
+
+    setError("");
+    setMsg("");
 
     try {
       setLoadingAction(true);
@@ -246,6 +311,8 @@ export default function SujetsPage() {
   };
 
   const ouvrirRejet = (id) => {
+    if (loadingAction) return;
+
     setSelectedSujetId(id);
     setMotif("");
     setOpenRejet(true);
@@ -255,8 +322,15 @@ export default function SujetsPage() {
 
   const rejeter = async (e) => {
     e.preventDefault();
+    if (loadingAction) return;
+
     setError("");
     setMsg("");
+
+    if (!selectedSujetId) {
+      setError("Aucun sujet sélectionné.");
+      return;
+    }
 
     if (!motif.trim()) {
       setError("Le motif du rejet est obligatoire.");
@@ -265,14 +339,13 @@ export default function SujetsPage() {
 
     try {
       setLoadingAction(true);
+
       await sujetApi.put(`/sujets/${selectedSujetId}/rejeter`, {
         motif: motif.trim(),
       });
 
       setMsg("Sujet rejeté avec succès.");
-      setOpenRejet(false);
-      setSelectedSujetId(null);
-      setMotif("");
+      closeRejetModal();
       await load();
     } catch (e) {
       setError(getError(e, "Erreur lors du rejet du sujet."));
@@ -282,7 +355,11 @@ export default function SujetsPage() {
   };
 
   const supprimer = async (id) => {
+    if (loadingAction) return;
     if (!window.confirm("Voulez-vous supprimer ce sujet ?")) return;
+
+    setError("");
+    setMsg("");
 
     try {
       setLoadingAction(true);
@@ -309,7 +386,11 @@ export default function SujetsPage() {
         </div>
 
         {role === "ENSEIGNANT" && (
-          <button className="primary-btn" onClick={ouvrirCreation}>
+          <button
+            className="primary-btn"
+            onClick={ouvrirCreation}
+            disabled={loadingAction}
+          >
             <Plus size={18} />
             Proposer un sujet
           </button>
@@ -422,6 +503,7 @@ export default function SujetsPage() {
                       <td>
                         <div className="actions-cell">
                           <button
+                            type="button"
                             className="icon-btn info-icon"
                             onClick={() => setDetailSujet(s)}
                             title="Voir la description"
@@ -434,6 +516,7 @@ export default function SujetsPage() {
                             (s.statut === "PROPOSE" ||
                               s.statut === "REJETE") && (
                               <button
+                                type="button"
                                 className="icon-btn edit-icon"
                                 onClick={() => ouvrirModification(s)}
                                 title="Modifier"
@@ -445,6 +528,7 @@ export default function SujetsPage() {
 
                           {role === "ADMINISTRATEUR" && (
                             <button
+                              type="button"
                               className="icon-btn danger-icon"
                               onClick={() => supprimer(s.id)}
                               title="Supprimer"
@@ -456,6 +540,7 @@ export default function SujetsPage() {
 
                           {role === "ETUDIANT" && s.statut === "PROPOSE" && (
                             <button
+                              type="button"
                               className="primary-btn small-btn"
                               onClick={() => choisir(s.id)}
                               disabled={loadingAction}
@@ -468,6 +553,7 @@ export default function SujetsPage() {
                             s.statut === "EN_ATTENTE_VALIDATION" && (
                               <>
                                 <button
+                                  type="button"
                                   className="icon-btn success-icon"
                                   onClick={() => valider(s.id)}
                                   title="Valider"
@@ -477,6 +563,7 @@ export default function SujetsPage() {
                                 </button>
 
                                 <button
+                                  type="button"
                                   className="icon-btn danger-icon"
                                   onClick={() => ouvrirRejet(s.id)}
                                   title="Rejeter"
@@ -497,9 +584,10 @@ export default function SujetsPage() {
             {sujetsFiltres.length > itemsPerPage && (
               <div className="pagination-container">
                 <button
+                  type="button"
                   className="pagination-btn"
                   onClick={() => setCurrentPage((p) => Math.max(p - 1, 1))}
-                  disabled={currentPage === 1}
+                  disabled={currentPage === 1 || loadingAction}
                 >
                   ← Précédent
                 </button>
@@ -508,11 +596,13 @@ export default function SujetsPage() {
                   {Array.from({ length: totalPages }, (_, i) => i + 1).map(
                     (page) => (
                       <button
+                        type="button"
                         key={page}
                         className={`page-number ${
                           currentPage === page ? "active-page" : ""
                         }`}
                         onClick={() => setCurrentPage(page)}
+                        disabled={loadingAction}
                       >
                         {page}
                       </button>
@@ -521,11 +611,12 @@ export default function SujetsPage() {
                 </div>
 
                 <button
+                  type="button"
                   className="pagination-btn"
                   onClick={() =>
                     setCurrentPage((p) => Math.min(p + 1, totalPages))
                   }
-                  disabled={currentPage === totalPages}
+                  disabled={currentPage === totalPages || loadingAction}
                 >
                   Suivant →
                 </button>
@@ -536,13 +627,7 @@ export default function SujetsPage() {
       </Card>
 
       {openForm && (
-        <div
-          className="modal-overlay"
-          onClick={() => {
-            setOpenForm(false);
-            resetForm();
-          }}
-        >
+        <div className="modal-overlay" onClick={closeFormModal}>
           <div
             className="modal-card modal-large"
             onClick={(e) => e.stopPropagation()}
@@ -562,10 +647,8 @@ export default function SujetsPage() {
               <button
                 type="button"
                 className="modal-close"
-                onClick={() => {
-                  setOpenForm(false);
-                  resetForm();
-                }}
+                onClick={closeFormModal}
+                disabled={loadingAction}
               >
                 <X size={20} />
               </button>
@@ -620,10 +703,8 @@ export default function SujetsPage() {
                 <button
                   type="button"
                   className="secondary-btn"
-                  onClick={() => {
-                    setOpenForm(false);
-                    resetForm();
-                  }}
+                  onClick={closeFormModal}
+                  disabled={loadingAction}
                 >
                   Annuler
                 </button>
@@ -659,6 +740,7 @@ export default function SujetsPage() {
               </div>
 
               <button
+                type="button"
                 className="modal-close"
                 onClick={() => setDetailSujet(null)}
               >
@@ -676,7 +758,7 @@ export default function SujetsPage() {
       )}
 
       {openRejet && (
-        <div className="modal-overlay" onClick={() => setOpenRejet(false)}>
+        <div className="modal-overlay" onClick={closeRejetModal}>
           <div
             className="modal-card modal-medium"
             onClick={(e) => e.stopPropagation()}
@@ -688,8 +770,10 @@ export default function SujetsPage() {
               </div>
 
               <button
+                type="button"
                 className="modal-close"
-                onClick={() => setOpenRejet(false)}
+                onClick={closeRejetModal}
+                disabled={loadingAction}
               >
                 <X size={20} />
               </button>
@@ -709,7 +793,8 @@ export default function SujetsPage() {
                 <button
                   type="button"
                   className="secondary-btn"
-                  onClick={() => setOpenRejet(false)}
+                  onClick={closeRejetModal}
+                  disabled={loadingAction}
                 >
                   Annuler
                 </button>

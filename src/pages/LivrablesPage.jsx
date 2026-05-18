@@ -28,6 +28,9 @@ const normalizeArray = (data) => {
   return [];
 };
 
+const normalizeText = (value) =>
+  value?.toString().trim().toUpperCase() || "";
+
 const emptyEcheance = {
   id: null,
   typeLivrable: "PROPOSITION",
@@ -76,8 +79,8 @@ const statutLabel = (statut) => {
   }
 };
 
-const niveauOf = (item) => {
-  return (
+const niveauOf = (item) =>
+  (
     item?.etudiantNiveau ||
     item?.niveau ||
     item?.niveauEtudiant ||
@@ -87,10 +90,24 @@ const niveauOf = (item) => {
     .toString()
     .trim()
     .toUpperCase();
+
+const formatDateTime = (date) => {
+  if (!date) return "-";
+
+  try {
+    return new Date(date).toLocaleString("fr-FR");
+  } catch {
+    return date;
+  }
+};
+
+const toDateTimeLocalValue = (date) => {
+  if (!date) return "";
+  return date.toString().slice(0, 16);
 };
 
 export default function LivrablesPage() {
-  const role = getRole()?.replace("ROLE_", "");
+  const role = normalizeText(getRole()?.replace("ROLE_", ""));
 
   const isAdmin = role === "ADMINISTRATEUR";
   const isEtudiant = role === "ETUDIANT";
@@ -149,6 +166,8 @@ export default function LivrablesPage() {
   };
 
   const resetLivrableForm = () => {
+    if (loading) return;
+
     setData(emptyLivrableForm);
     setFile(null);
     setShowLivrableModal(false);
@@ -160,17 +179,23 @@ export default function LivrablesPage() {
   };
 
   const closeEcheanceModal = () => {
+    if (loading) return;
+
     setShowEcheanceModal(false);
     resetEcheanceForm();
   };
 
   const closeEvaluationModal = () => {
+    if (loading) return;
+
     setShowEvaluationModal(false);
     setSelectedLivrable(null);
     setEvaluation(emptyEvaluation);
   };
 
   const closeRejectModal = () => {
+    if (loading) return;
+
     setShowRejectModal(false);
     setSelectedLivrable(null);
     setCommentaireRejet("");
@@ -180,17 +205,24 @@ export default function LivrablesPage() {
     try {
       setLoading(true);
 
-      const livrableUrl = isAdmin
-        ? "/livrables"
-        : "/livrables/mes-livrables";
+      const livrableUrl = isAdmin ? "/livrables" : "/livrables/mes-livrables";
 
       const [livRes, echRes] = await Promise.all([
         livrableApi.get(livrableUrl),
         livrableApi.get("/echeances"),
       ]);
 
-      setLivrables(normalizeArray(livRes.data));
-      setEcheances(normalizeArray(echRes.data));
+      setLivrables(
+        normalizeArray(livRes.data).sort(
+          (a, b) => Number(b.id || 0) - Number(a.id || 0)
+        )
+      );
+
+      setEcheances(
+        normalizeArray(echRes.data).sort(
+          (a, b) => Number(b.id || 0) - Number(a.id || 0)
+        )
+      );
 
       if (isEtudiant || isAdmin) {
         const encUrl = isAdmin
@@ -199,9 +231,11 @@ export default function LivrablesPage() {
 
         const encRes = await encadrementApi.get(encUrl);
 
-        setEncadrements(
-          normalizeArray(encRes.data).filter((enc) => enc.statut === "ACTIF")
+        const encadrementsActifs = normalizeArray(encRes.data).filter(
+          (enc) => normalizeText(enc?.statut) === "ACTIF"
         );
+
+        setEncadrements(encadrementsActifs);
       }
     } catch (e) {
       showToast("error", getError(e, "Erreur lors du chargement."));
@@ -232,11 +266,7 @@ export default function LivrablesPage() {
 
     echeances.forEach((e) => {
       if (e?.typeLivrable && e?.niveau) {
-        const key = `${e.typeLivrable}_${e.niveau
-          .toString()
-          .trim()
-          .toUpperCase()}`;
-
+        const key = `${e.typeLivrable}_${normalizeText(e.niveau)}`;
         map[key] = e;
       }
     });
@@ -265,7 +295,7 @@ export default function LivrablesPage() {
       ? new Date(livrable.dateDepot)
       : new Date();
 
-    const dateLimite = new Date(`${ech.dateLimite}T23:59:59`);
+    const dateLimite = new Date(ech.dateLimite);
 
     return dateDepot > dateLimite || livrable.statut === "EN_RETARD";
   };
@@ -321,6 +351,7 @@ export default function LivrablesPage() {
         l.sujetTitre?.toLowerCase().includes(q) ||
         l.etudiantNomComplet?.toLowerCase().includes(q) ||
         l.enseignantNomComplet?.toLowerCase().includes(q) ||
+        l.typeEncadreur?.toLowerCase().includes(q) ||
         l.nomFichierOriginal?.toLowerCase().includes(q) ||
         String(l.id || "").includes(q);
 
@@ -333,18 +364,29 @@ export default function LivrablesPage() {
 
   const totalPages = Math.max(1, Math.ceil(filteredLivrables.length / pageSize));
 
+  useEffect(() => {
+    if (page > totalPages) {
+      setPage(1);
+    }
+  }, [page, totalPages]);
+
   const paginatedLivrables = useMemo(() => {
-    const start = (page - 1) * pageSize;
+    const safePage = Math.min(page, totalPages);
+    const start = (safePage - 1) * pageSize;
     return filteredLivrables.slice(start, start + pageSize);
-  }, [filteredLivrables, page]);
+  }, [filteredLivrables, page, totalPages]);
 
   const stats = useMemo(() => {
     const retards = livrables.filter((l) => isEnRetard(l)).length;
+    const valides = livrables.filter((l) => l.statut === "VALIDE").length;
+    const evalues = livrables.filter((l) => l.statut === "EVALUE").length;
 
     return {
       total: livrables.length,
       echeances: echeances.length,
       retards,
+      valides,
+      evalues,
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [livrables, echeances]);
@@ -360,8 +402,12 @@ export default function LivrablesPage() {
       newErrors.niveau = "Le niveau est obligatoire.";
     }
 
+    if (!["M1", "M2"].includes(normalizeText(echeance.niveau))) {
+      newErrors.niveau = "Le niveau doit être M1 ou M2.";
+    }
+
     if (!echeance.dateLimite) {
-      newErrors.dateLimite = "La date limite est obligatoire.";
+      newErrors.dateLimite = "La date et l’heure limite sont obligatoires.";
     }
 
     if (!echeance.description.trim()) {
@@ -376,6 +422,8 @@ export default function LivrablesPage() {
   const enregistrerEcheance = async (e) => {
     e.preventDefault();
 
+    if (loading) return;
+
     if (!validateEcheance()) {
       showToast("error", "Veuillez corriger les champs du formulaire.");
       return;
@@ -386,7 +434,7 @@ export default function LivrablesPage() {
 
       const payload = {
         typeLivrable: echeance.typeLivrable,
-        niveau: echeance.niveau.trim().toUpperCase(),
+        niveau: normalizeText(echeance.niveau),
         dateLimite: echeance.dateLimite,
         description: echeance.description.trim(),
       };
@@ -399,7 +447,8 @@ export default function LivrablesPage() {
         showToast("success", "Échéance créée avec succès.");
       }
 
-      closeEcheanceModal();
+      setShowEcheanceModal(false);
+      resetEcheanceForm();
       await load();
     } catch (e) {
       showToast("error", getError(e, "Erreur lors de l’enregistrement."));
@@ -409,11 +458,13 @@ export default function LivrablesPage() {
   };
 
   const editEcheance = (e) => {
+    if (loading) return;
+
     setEcheance({
       id: e.id,
       typeLivrable: e.typeLivrable || "PROPOSITION",
       niveau: e.niveau || "",
-      dateLimite: e.dateLimite || "",
+      dateLimite: toDateTimeLocalValue(e.dateLimite),
       description: e.description || "",
     });
 
@@ -421,8 +472,9 @@ export default function LivrablesPage() {
   };
 
   const supprimerEcheance = async (e) => {
-    const ok = window.confirm("Voulez-vous vraiment supprimer cette échéance ?");
+    if (loading) return;
 
+    const ok = window.confirm("Voulez-vous vraiment supprimer cette échéance ?");
     if (!ok) return;
 
     try {
@@ -439,6 +491,8 @@ export default function LivrablesPage() {
 
   const deposerLivrable = async (e) => {
     e.preventDefault();
+
+    if (loading) return;
 
     if (!data.encadrementId) {
       showToast("error", "Veuillez choisir un encadrement actif.");
@@ -458,12 +512,12 @@ export default function LivrablesPage() {
     try {
       setLoading(true);
 
-      await livrableApi.post("/livrables/deposer", fd, {
-        headers: { "Content-Type": "multipart/form-data" },
-      });
+      await livrableApi.post("/livrables/deposer", fd);
 
       showToast("success", "Livrable déposé avec succès.");
-      resetLivrableForm();
+      setShowLivrableModal(false);
+      setData(emptyLivrableForm);
+      setFile(null);
       await load();
     } catch (e) {
       showToast("error", getError(e, "Erreur lors du dépôt."));
@@ -473,17 +527,15 @@ export default function LivrablesPage() {
   };
 
   const supprimerLivrable = async (livrable) => {
-    const ok = window.confirm("Voulez-vous vraiment supprimer ce livrable ?");
+    if (loading) return;
 
+    const ok = window.confirm("Voulez-vous vraiment supprimer ce livrable ?");
     if (!ok) return;
 
     try {
       setLoading(true);
-
       await livrableApi.delete(`/livrables/${livrable.id}`);
-
       showToast("success", "Livrable supprimé avec succès.");
-
       await load();
     } catch (e) {
       showToast("error", getError(e, "Suppression impossible."));
@@ -493,6 +545,8 @@ export default function LivrablesPage() {
   };
 
   const download = async (livrable) => {
+    if (loading) return;
+
     try {
       setProgress(0);
 
@@ -531,6 +585,8 @@ export default function LivrablesPage() {
   };
 
   const previewPdf = async (livrable) => {
+    if (loading) return;
+
     try {
       const nom =
         livrable.nomFichierOriginal ||
@@ -560,10 +616,11 @@ export default function LivrablesPage() {
   };
 
   const validerLivrable = async (livrable) => {
+    if (loading) return;
+
     if (["VALIDE", "EVALUE", "REJETE"].includes(livrable.statut)) return;
 
     const ok = window.confirm("Voulez-vous vraiment valider ce livrable ?");
-
     if (!ok) return;
 
     try {
@@ -579,6 +636,8 @@ export default function LivrablesPage() {
   };
 
   const openRejectModal = (livrable) => {
+    if (loading) return;
+
     if (["VALIDE", "EVALUE", "REJETE"].includes(livrable.statut)) return;
 
     setSelectedLivrable(livrable);
@@ -589,6 +648,7 @@ export default function LivrablesPage() {
   const rejeterLivrable = async (e) => {
     e.preventDefault();
 
+    if (loading) return;
     if (!selectedLivrable) return;
 
     try {
@@ -599,7 +659,9 @@ export default function LivrablesPage() {
       });
 
       showToast("success", "Livrable rejeté.");
-      closeRejectModal();
+      setShowRejectModal(false);
+      setSelectedLivrable(null);
+      setCommentaireRejet("");
       await load();
     } catch (e) {
       showToast("error", getError(e, "Rejet impossible."));
@@ -609,7 +671,15 @@ export default function LivrablesPage() {
   };
 
   const openEvaluationModal = (livrable) => {
-    if (livrable.statut === "EVALUE" || livrable.statut === "REJETE") return;
+    if (loading) return;
+
+    if (livrable.statut !== "VALIDE") {
+      showToast(
+        "error",
+        "Vous devez d’abord valider le livrable avant de l’évaluer."
+      );
+      return;
+    }
 
     setSelectedLivrable(livrable);
 
@@ -624,6 +694,7 @@ export default function LivrablesPage() {
   const evaluerLivrable = async (e) => {
     e.preventDefault();
 
+    if (loading) return;
     if (!selectedLivrable) return;
 
     const noteNumber = Number(evaluation.note);
@@ -642,7 +713,9 @@ export default function LivrablesPage() {
       });
 
       showToast("success", "Livrable évalué avec succès.");
-      closeEvaluationModal();
+      setShowEvaluationModal(false);
+      setSelectedLivrable(null);
+      setEvaluation(emptyEvaluation);
       await load();
     } catch (e) {
       showToast("error", getError(e, "Évaluation impossible."));
@@ -703,6 +776,7 @@ export default function LivrablesPage() {
               type="button"
               className="primary-btn"
               onClick={() => setShowLivrableModal(true)}
+              disabled={loading}
             >
               <FileUp size={17} />
               Déposer un livrable
@@ -717,6 +791,7 @@ export default function LivrablesPage() {
                 resetEcheanceForm();
                 setShowEcheanceModal(true);
               }}
+              disabled={loading}
             >
               <Plus size={17} />
               Nouvelle échéance
@@ -749,11 +824,27 @@ export default function LivrablesPage() {
             <span>En retard</span>
           </div>
         </div>
+
+        <div className="stat-card">
+          <CheckCircle size={22} />
+          <div>
+            <strong>{stats.valides}</strong>
+            <span>Validés</span>
+          </div>
+        </div>
+
+        <div className="stat-card">
+          <Star size={22} />
+          <div>
+            <strong>{stats.evalues}</strong>
+            <span>Évalués</span>
+          </div>
+        </div>
       </div>
 
-      <Card title="Échéances" subtitle="Dates limites des dépôts">
+      <Card title="Échéances" subtitle="Dates et heures limites des dépôts">
         {echeances.length === 0 ? (
-          <Empty text="Aucune échéance disponible." />
+          <Empty text={loading ? "Chargement..." : "Aucune échéance disponible."} />
         ) : (
           <div className="echeance-grid">
             {echeances.map((e) => (
@@ -767,7 +858,7 @@ export default function LivrablesPage() {
                   <span>{e.niveau}</span>
                   <small>
                     <CalendarDays size={14} />
-                    {e.dateLimite}
+                    {formatDateTime(e.dateLimite)}
                   </small>
                 </div>
 
@@ -809,7 +900,10 @@ export default function LivrablesPage() {
             />
           </div>
 
-          <select value={typeFilter} onChange={(e) => setTypeFilter(e.target.value)}>
+          <select
+            value={typeFilter}
+            onChange={(e) => setTypeFilter(e.target.value)}
+          >
             <option value="TOUS">Tous les types</option>
             <option value="PROPOSITION">Proposition</option>
             <option value="RAPPORT_INTERMEDIAIRE">Rapport intermédiaire</option>
@@ -854,32 +948,62 @@ export default function LivrablesPage() {
                   {paginatedLivrables.map((l) => {
                     const delai = getStatutDelai(l);
 
-                    const actionLocked =
-                      loading || ["VALIDE", "EVALUE", "REJETE"].includes(l.statut);
+                    const validationLocked =
+                      loading ||
+                      ["VALIDE", "EVALUE", "REJETE"].includes(l.statut);
+
+                    const evaluationLocked =
+                      loading || l.statut !== "VALIDE";
 
                     return (
                       <tr
                         key={l.id}
-                        className={delai.className === "warning" ? "late-row" : ""}
+                        className={
+                          delai.className === "warning" ? "late-row" : ""
+                        }
                       >
                         <td className="subject-cell">{l.sujetTitre || "-"}</td>
                         <td>{l.etudiantNomComplet || "-"}</td>
-                        <td>{l.enseignantNomComplet || "-"}</td>
+
+                        <td>
+                          <div className="encadreur-cell">
+                            <span>{l.enseignantNomComplet || "-"}</span>
+
+                            {l.typeEncadreur === "PRINCIPAL" && (
+                              <small className="principal-badge">
+                                Principal
+                              </small>
+                            )}
+
+                            {l.typeEncadreur === "SECONDAIRE" && (
+                              <small className="secondary-badge">
+                                Secondaire
+                              </small>
+                            )}
+                          </div>
+                        </td>
+
                         <td>{typeLabel(l.typeLivrable)}</td>
+
                         <td>
                           <span className="version-pill">v{l.version || 1}</span>
                         </td>
+
                         <td>
-                          <span className={`status-pill ${getStatutClass(l.statut)}`}>
+                          <span
+                            className={`status-pill ${getStatutClass(l.statut)}`}
+                          >
                             {statutLabel(l.statut)}
                           </span>
                         </td>
+
                         <td>
                           <span className={`delay-badge ${delai.className}`}>
                             {delai.icon}
                             {delai.label}
                           </span>
                         </td>
+
                         <td>
                           {l.note != null ? (
                             <span
@@ -897,11 +1021,9 @@ export default function LivrablesPage() {
                             "-"
                           )}
                         </td>
-                        <td>
-                          {l.dateDepot
-                            ? new Date(l.dateDepot).toLocaleDateString("fr-FR")
-                            : "-"}
-                        </td>
+
+                        <td>{formatDateTime(l.dateDepot)}</td>
+
                         <td>
                           <div className="actions-icons">
                             <button
@@ -943,7 +1065,7 @@ export default function LivrablesPage() {
                                   className="action-icon validate"
                                   title="Valider"
                                   onClick={() => validerLivrable(l)}
-                                  disabled={actionLocked}
+                                  disabled={validationLocked}
                                 >
                                   <CheckCircle size={18} />
                                 </button>
@@ -953,7 +1075,7 @@ export default function LivrablesPage() {
                                   className="action-icon delete"
                                   title="Rejeter"
                                   onClick={() => openRejectModal(l)}
-                                  disabled={actionLocked}
+                                  disabled={validationLocked}
                                 >
                                   <Ban size={18} />
                                 </button>
@@ -963,11 +1085,7 @@ export default function LivrablesPage() {
                                   className="action-icon edit"
                                   title="Évaluer"
                                   onClick={() => openEvaluationModal(l)}
-                                  disabled={
-                                    loading ||
-                                    l.statut === "EVALUE" ||
-                                    l.statut === "REJETE"
-                                  }
+                                  disabled={evaluationLocked}
                                 >
                                   <Star size={18} />
                                 </button>
@@ -985,7 +1103,7 @@ export default function LivrablesPage() {
             <div className="pagination-pro">
               <button
                 type="button"
-                disabled={page === 1}
+                disabled={page === 1 || loading}
                 onClick={() => setPage((p) => Math.max(1, p - 1))}
               >
                 Précédent
@@ -997,7 +1115,7 @@ export default function LivrablesPage() {
 
               <button
                 type="button"
-                disabled={page === totalPages}
+                disabled={page === totalPages || loading}
                 onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
               >
                 Suivant
@@ -1016,7 +1134,7 @@ export default function LivrablesPage() {
                 <p>Associer le fichier à un encadrement actif.</p>
               </div>
 
-              <button type="button" onClick={resetLivrableForm}>
+              <button type="button" onClick={resetLivrableForm} disabled={loading}>
                 <X size={18} />
               </button>
             </div>
@@ -1024,16 +1142,32 @@ export default function LivrablesPage() {
             <form className="form-grid" onSubmit={deposerLivrable}>
               <div className="form-group">
                 <label>Encadrement actif</label>
+
                 <select
                   value={data.encadrementId}
                   onChange={(e) =>
-                    setData({ ...data, encadrementId: e.target.value })
+                    setData({
+                      ...data,
+                      encadrementId: e.target.value,
+                    })
                   }
+                  disabled={loading}
                 >
                   <option value="">Choisir un encadrement</option>
+
+                  {encadrements.length === 0 && (
+                    <option disabled value="">
+                      Aucun encadrement actif disponible
+                    </option>
+                  )}
+
                   {encadrements.map((enc) => (
                     <option key={enc.id} value={enc.id}>
-                      {enc.sujetTitre || `Encadrement ${enc.id}`}
+                      {enc.sujetTitre
+                        ? `${enc.sujetTitre} ${
+                            enc.typeEncadreur ? `(${enc.typeEncadreur})` : ""
+                          }`
+                        : `Encadrement ${enc.id}`}
                     </option>
                   ))}
                 </select>
@@ -1046,6 +1180,7 @@ export default function LivrablesPage() {
                   onChange={(e) =>
                     setData({ ...data, typeLivrable: e.target.value })
                   }
+                  disabled={loading}
                 >
                   <option value="PROPOSITION">Proposition</option>
                   <option value="RAPPORT_INTERMEDIAIRE">
@@ -1061,6 +1196,7 @@ export default function LivrablesPage() {
                   type="file"
                   accept=".pdf,.doc,.docx,.xls,.xlsx"
                   onChange={(e) => setFile(e.target.files?.[0] || null)}
+                  disabled={loading}
                 />
               </div>
 
@@ -1069,6 +1205,7 @@ export default function LivrablesPage() {
                   type="button"
                   className="ghost-btn"
                   onClick={resetLivrableForm}
+                  disabled={loading}
                 >
                   Annuler
                 </button>
@@ -1088,11 +1225,15 @@ export default function LivrablesPage() {
           <div className="modal-pro" onClick={(e) => e.stopPropagation()}>
             <div className="modal-head">
               <div>
-                <h2>{echeance.id ? "Modifier l’échéance" : "Nouvelle échéance"}</h2>
-                <p>Définir une date limite pour un type de livrable.</p>
+                <h2>
+                  {echeance.id ? "Modifier l’échéance" : "Nouvelle échéance"}
+                </h2>
+                <p>
+                  Définir une date et une heure limite pour un type de livrable.
+                </p>
               </div>
 
-              <button type="button" onClick={closeEcheanceModal}>
+              <button type="button" onClick={closeEcheanceModal} disabled={loading}>
                 <X size={18} />
               </button>
             </div>
@@ -1105,6 +1246,7 @@ export default function LivrablesPage() {
                   onChange={(e) =>
                     setEcheance({ ...echeance, typeLivrable: e.target.value })
                   }
+                  disabled={loading}
                 >
                   <option value="PROPOSITION">Proposition</option>
                   <option value="RAPPORT_INTERMEDIAIRE">
@@ -1120,13 +1262,17 @@ export default function LivrablesPage() {
 
               <div className="form-group">
                 <label>Niveau</label>
-                <input
+                <select
                   value={echeance.niveau}
                   onChange={(e) =>
                     setEcheance({ ...echeance, niveau: e.target.value })
                   }
-                  placeholder="Ex : M1, M2"
-                />
+                  disabled={loading}
+                >
+                  <option value="">Choisir un niveau</option>
+                  <option value="M1">M1</option>
+                  <option value="M2">M2</option>
+                </select>
 
                 {errors.niveau && (
                   <small className="error-text">{errors.niveau}</small>
@@ -1134,13 +1280,14 @@ export default function LivrablesPage() {
               </div>
 
               <div className="form-group">
-                <label>Date limite</label>
+                <label>Date et heure limite</label>
                 <input
-                  type="date"
+                  type="datetime-local"
                   value={echeance.dateLimite}
                   onChange={(e) =>
                     setEcheance({ ...echeance, dateLimite: e.target.value })
                   }
+                  disabled={loading}
                 />
 
                 {errors.dateLimite && (
@@ -1156,6 +1303,7 @@ export default function LivrablesPage() {
                     setEcheance({ ...echeance, description: e.target.value })
                   }
                   placeholder="Ex : Date limite pour déposer le rapport final"
+                  disabled={loading}
                 />
 
                 {errors.description && (
@@ -1168,6 +1316,7 @@ export default function LivrablesPage() {
                   type="button"
                   className="ghost-btn"
                   onClick={closeEcheanceModal}
+                  disabled={loading}
                 >
                   Annuler
                 </button>
@@ -1195,7 +1344,7 @@ export default function LivrablesPage() {
                 <p>Ajouter un commentaire pour expliquer le rejet.</p>
               </div>
 
-              <button type="button" onClick={closeRejectModal}>
+              <button type="button" onClick={closeRejectModal} disabled={loading}>
                 <X size={18} />
               </button>
             </div>
@@ -1207,6 +1356,7 @@ export default function LivrablesPage() {
                   value={commentaireRejet}
                   onChange={(e) => setCommentaireRejet(e.target.value)}
                   placeholder="Ex : Le rapport doit être corrigé avant validation."
+                  disabled={loading}
                 />
               </div>
 
@@ -1215,6 +1365,7 @@ export default function LivrablesPage() {
                   type="button"
                   className="ghost-btn"
                   onClick={closeRejectModal}
+                  disabled={loading}
                 >
                   Annuler
                 </button>
@@ -1238,7 +1389,11 @@ export default function LivrablesPage() {
                 <p>Attribuer une note et une appréciation.</p>
               </div>
 
-              <button type="button" onClick={closeEvaluationModal}>
+              <button
+                type="button"
+                onClick={closeEvaluationModal}
+                disabled={loading}
+              >
                 <X size={18} />
               </button>
             </div>
@@ -1255,6 +1410,7 @@ export default function LivrablesPage() {
                     setEvaluation({ ...evaluation, note: e.target.value })
                   }
                   placeholder="Ex : 15"
+                  disabled={loading}
                 />
               </div>
 
@@ -1269,6 +1425,7 @@ export default function LivrablesPage() {
                     })
                   }
                   placeholder="Observation de l’enseignant..."
+                  disabled={loading}
                 />
               </div>
 
@@ -1277,6 +1434,7 @@ export default function LivrablesPage() {
                   type="button"
                   className="ghost-btn"
                   onClick={closeEvaluationModal}
+                  disabled={loading}
                 >
                   Annuler
                 </button>

@@ -8,6 +8,7 @@ import {
   CheckCircle,
   AlertTriangle,
   Star,
+  RefreshCw,
 } from "lucide-react";
 
 import { suiviApi, encadrementApi, livrableApi } from "../api/api";
@@ -47,16 +48,50 @@ export default function SuiviEvaluationPage() {
   });
 
   const safeArray = (data) => {
+    if (!data) return [];
     if (Array.isArray(data)) return data;
-    if (Array.isArray(data?.content)) return data.content;
+    if (Array.isArray(data.content)) return data.content;
+    if (Array.isArray(data.data)) return data.data;
     return [];
   };
 
-  const getError = (e) =>
-    e?.response?.data?.message ||
-    e?.response?.data?.error ||
-    e?.userMessage ||
-    "Erreur serveur ou service indisponible.";
+  const getError = (e, fallback = "Erreur serveur ou service indisponible.") => {
+    const message =
+      e?.response?.data?.message ||
+      e?.response?.data?.error ||
+      e?.response?.data?.details ||
+      e?.userMessage ||
+      e?.message ||
+      fallback;
+
+    if (
+      e?.response?.status === 401 ||
+      String(message).toLowerCase().includes("token") ||
+      String(message).toLowerCase().includes("jwt")
+    ) {
+      localStorage.clear();
+
+      setTimeout(() => {
+        window.location.href = "/login";
+      }, 1000);
+
+      return "Session expirée. Redirection vers la page de connexion...";
+    }
+
+    if (e?.response?.status === 403) {
+      return "Accès refusé. Vous n’avez pas les droits nécessaires.";
+    }
+
+    if (e?.response?.status === 404) {
+      return "Ressource introuvable.";
+    }
+
+    if (e?.code === "ERR_NETWORK") {
+      return "Service indisponible. Vérifiez que les microservices sont démarrés.";
+    }
+
+    return typeof message === "string" ? message : fallback;
+  };
 
   const formatDate = (value) => {
     if (!value) return "Date non définie";
@@ -86,11 +121,14 @@ export default function SuiviEvaluationPage() {
     switch ((statut || "").toUpperCase()) {
       case "VALIDE":
       case "VALIDÉ":
+      case "EVALUE":
+      case "ÉVALUÉ":
         return "badge-success";
       case "EN_ATTENTE":
       case "EN_ATTENTE_VALIDATION":
       case "DEPOSE":
       case "DÉPOSÉ":
+      case "EN_RETARD":
         return "badge-warning";
       case "REJETE":
       case "REJETÉ":
@@ -100,9 +138,18 @@ export default function SuiviEvaluationPage() {
     }
   };
 
-  const estEnRetard = (livrable) => {
-    if (!livrable?.dateLimite) return false;
-    return new Date(livrable.dateLimite) < new Date();
+  const projetClass = (statut) => {
+    switch ((statut || "").toUpperCase()) {
+      case "TERMINE":
+        return "badge-success";
+      case "A_SURVEILLER":
+        return "badge-danger";
+      case "EN_ATTENTION":
+      case "EN_COURS":
+        return "badge-warning";
+      default:
+        return "";
+    }
   };
 
   const verifierNote20 = (valeur, nom) => {
@@ -116,26 +163,6 @@ export default function SuiviEvaluationPage() {
     return true;
   };
 
-  const load = async () => {
-    setError("");
-
-    try {
-      const endpoint =
-        role === "ADMINISTRATEUR"
-          ? "/encadrements"
-          : "/encadrements/mes-encadrements";
-
-      const res = await encadrementApi.get(endpoint);
-      setEncadrements(safeArray(res.data));
-    } catch (e) {
-      setError(getError(e));
-    }
-  };
-
-  useEffect(() => {
-    load();
-  }, []);
-
   const resetData = () => {
     setIndicateurs(null);
     setHist([]);
@@ -144,7 +171,37 @@ export default function SuiviEvaluationPage() {
     setEvaluations([]);
   };
 
+  const load = async () => {
+    if (loading) return;
+
+    setError("");
+    setMsg("");
+
+    try {
+      setLoading(true);
+
+      const endpoint =
+        role === "ADMINISTRATEUR"
+          ? "/encadrements"
+          : "/encadrements/mes-encadrements";
+
+      const res = await encadrementApi.get(endpoint);
+      setEncadrements(safeArray(res.data));
+    } catch (e) {
+      setError(getError(e, "Erreur lors du chargement des encadrements."));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    load();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const charger = async (id) => {
+    if (loading) return;
+
     if (!id) {
       setSelected("");
       resetData();
@@ -169,25 +226,23 @@ export default function SuiviEvaluationPage() {
 
       setIndicateurs(indRes.status === "fulfilled" ? indRes.value.data : null);
       setHist(histRes.status === "fulfilled" ? safeArray(histRes.value.data) : []);
-      setSuivis(
-        suivisRes.status === "fulfilled" ? safeArray(suivisRes.value.data) : []
-      );
-      setLivrables(
-        livrablesRes.status === "fulfilled"
-          ? safeArray(livrablesRes.value.data)
-          : []
-      );
-      setEvaluations(
-        evalRes.status === "fulfilled" ? safeArray(evalRes.value.data) : []
-      );
+      setSuivis(suivisRes.status === "fulfilled" ? safeArray(suivisRes.value.data) : []);
+      setLivrables(livrablesRes.status === "fulfilled" ? safeArray(livrablesRes.value.data) : []);
+      setEvaluations(evalRes.status === "fulfilled" ? safeArray(evalRes.value.data) : []);
 
-      const failed = results.filter((r) => r.status === "rejected");
+      const erreurs = [];
 
-      if (failed.length > 0) {
-        setError("Certaines données n’ont pas pu être chargées.");
+      if (indRes.status === "rejected") erreurs.push("indicateurs");
+      if (histRes.status === "rejected") erreurs.push("historique");
+      if (suivisRes.status === "rejected") erreurs.push("suivis");
+      if (livrablesRes.status === "rejected") erreurs.push("livrables");
+      if (evalRes.status === "rejected") erreurs.push("évaluations");
+
+      if (erreurs.length > 0) {
+        setError("Chargement partiel : impossible de charger " + erreurs.join(", ") + ".");
       }
     } catch (e) {
-      setError(getError(e));
+      setError(getError(e, "Erreur lors du chargement du projet."));
     } finally {
       setLoading(false);
     }
@@ -195,6 +250,8 @@ export default function SuiviEvaluationPage() {
 
   const creerSuivi = async (e) => {
     e.preventDefault();
+    if (loading) return;
+
     setError("");
     setMsg("");
 
@@ -214,24 +271,24 @@ export default function SuiviEvaluationPage() {
     if (!verifierNote20(form.respectDelais, "Le respect des délais")) return;
     if (!verifierNote20(form.participationEtudiant, "La participation")) return;
 
-    const observations =
-      form.observations.trim() || "Suivi pédagogique ajouté par l’enseignant.";
-
-    const recommandations =
-      form.recommandations.trim() ||
-      "Poursuivre le travail et améliorer les points signalés.";
-
-    setLoading(true);
+    if (!form.observations.trim()) {
+      setError("Les observations sont obligatoires.");
+      return;
+    }
 
     try {
+      setLoading(true);
+
       await suiviApi.post("/suivi", {
         encadrementId: Number(selected),
         avancementPourcentage: avancement,
         qualiteTravail: Number(form.qualiteTravail),
         respectDelais: Number(form.respectDelais),
         participationEtudiant: Number(form.participationEtudiant),
-        observations,
-        recommandations,
+        observations: form.observations.trim(),
+        recommandations:
+          form.recommandations.trim() ||
+          "Poursuivre le travail et améliorer les points signalés.",
       });
 
       setMsg("Suivi ajouté avec succès.");
@@ -247,7 +304,7 @@ export default function SuiviEvaluationPage() {
 
       await charger(selected);
     } catch (e) {
-      setError(getError(e));
+      setError(getError(e, "Erreur lors de la création du suivi."));
     } finally {
       setLoading(false);
     }
@@ -255,6 +312,8 @@ export default function SuiviEvaluationPage() {
 
   const evaluer = async (e) => {
     e.preventDefault();
+    if (loading) return;
+
     setError("");
     setMsg("");
 
@@ -265,15 +324,18 @@ export default function SuiviEvaluationPage() {
 
     if (!verifierNote20(evalForm.noteGlobale, "La note globale")) return;
 
-    setLoading(true);
+    if (!evalForm.appreciation.trim()) {
+      setError("L’appréciation est obligatoire.");
+      return;
+    }
 
     try {
+      setLoading(true);
+
       await suiviApi.post("/evaluations", {
         encadrementId: Number(selected),
         noteGlobale: Number(evalForm.noteGlobale),
-        appreciation:
-          evalForm.appreciation.trim() ||
-          "Évaluation globale du travail de l’étudiant.",
+        appreciation: evalForm.appreciation.trim(),
         pointsForts: evalForm.pointsForts.trim(),
         pointsAAmeliorer: evalForm.pointsAAmeliorer.trim(),
       });
@@ -289,13 +351,15 @@ export default function SuiviEvaluationPage() {
 
       await charger(selected);
     } catch (e) {
-      setError(getError(e));
+      setError(getError(e, "Erreur lors de l’évaluation."));
     } finally {
       setLoading(false);
     }
   };
 
   const rapport = async (type) => {
+    if (loading) return;
+
     if (!selected) {
       setError("Veuillez choisir un encadrement.");
       return;
@@ -303,20 +367,22 @@ export default function SuiviEvaluationPage() {
 
     setError("");
     setMsg("");
-    setLoading(true);
 
     try {
+      setLoading(true);
+
       const res = await suiviApi.get(`/rapports/${selected}/${type}`, {
         responseType: "blob",
       });
 
       const extension = type === "pdf" ? "pdf" : "xlsx";
-      const mimeType =
+      const defaultMime =
         type === "pdf"
           ? "application/pdf"
           : "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 
-      const blob = new Blob([res.data], { type: mimeType });
+      const contentType = res.headers["content-type"] || defaultMime;
+      const blob = new Blob([res.data], { type: contentType });
       const url = window.URL.createObjectURL(blob);
 
       const a = document.createElement("a");
@@ -328,38 +394,47 @@ export default function SuiviEvaluationPage() {
 
       window.URL.revokeObjectURL(url);
 
-      setMsg(
-        type === "pdf"
-          ? "Rapport PDF téléchargé avec succès."
-          : "Rapport Excel téléchargé avec succès."
-      );
+      setMsg(type === "pdf" ? "Rapport PDF téléchargé." : "Rapport Excel téléchargé.");
     } catch (e) {
-      setError(getError(e));
+      setError(getError(e, "Erreur lors du téléchargement du rapport."));
     } finally {
       setLoading(false);
     }
   };
 
   const ouvrirLivrable = async (livrable) => {
+    if (loading) return;
+
     if (!livrable?.id) {
       setError("Livrable invalide.");
       return;
     }
 
     setError("");
-    setLoading(true);
 
     try {
-      const res = await livrableApi.get(`/livrables/${livrable.id}/download`, {
-        responseType: "blob",
-      });
+      setLoading(true);
+
+      let res;
+
+      try {
+        res = await livrableApi.get(`/livrables/${livrable.id}/download`, {
+          responseType: "blob",
+        });
+      } catch {
+        res = await livrableApi.get(`/livrables/${livrable.id}/telecharger`, {
+          responseType: "blob",
+        });
+      }
 
       const nomFichier =
         livrable.nomFichierOriginal ||
+        livrable.nomFichierStocke ||
         livrable.nomFichier ||
         `livrable-${livrable.id}`;
 
-      const blob = new Blob([res.data]);
+      const contentType = res.headers["content-type"] || "application/octet-stream";
+      const blob = new Blob([res.data], { type: contentType });
       const url = window.URL.createObjectURL(blob);
 
       const a = document.createElement("a");
@@ -371,7 +446,7 @@ export default function SuiviEvaluationPage() {
 
       window.URL.revokeObjectURL(url);
     } catch (e) {
-      setError(getError(e));
+      setError(getError(e, "Erreur lors du téléchargement du livrable."));
     } finally {
       setLoading(false);
     }
@@ -393,21 +468,36 @@ export default function SuiviEvaluationPage() {
         </div>
       </div>
 
-      <Card
-        title="Choisir un projet"
-        subtitle="Sélectionnez un encadrement pour afficher ses données."
-      >
-        <select value={selected} onChange={(e) => charger(e.target.value)}>
-          <option value="">Choisir un encadrement</option>
+      <Card title="Choisir un projet" subtitle="Sélectionnez un encadrement.">
+        <div className="actions">
+          <select
+            value={selected}
+            disabled={loading}
+            onChange={(e) => charger(e.target.value)}
+          >
+            <option value="">Choisir un encadrement</option>
 
-          {encadrements.map((encadrement, index) => (
-            <option key={encadrement.id || index} value={encadrement.id}>
-              {(encadrement.sujetTitre || "Sujet sans titre") +
-                " - " +
-                (encadrement.etudiantNomComplet || "Étudiant")}
-            </option>
-          ))}
-        </select>
+            {encadrements.map((encadrement, index) => (
+              <option key={encadrement.id || index} value={encadrement.id}>
+                {(encadrement.sujetTitre || "Sujet sans titre") +
+                  " - " +
+                  (encadrement.etudiantNomComplet || "Étudiant") +
+                  " - " +
+                  (encadrement.typeEncadreur || "")}
+              </option>
+            ))}
+          </select>
+
+          <button
+            type="button"
+            className="secondary-btn"
+            disabled={loading}
+            onClick={load}
+          >
+            <RefreshCw size={16} />
+            Actualiser
+          </button>
+        </div>
       </Card>
 
       {loading && <Empty text="Chargement en cours..." />}
@@ -427,9 +517,7 @@ export default function SuiviEvaluationPage() {
               <FileText size={24} />
               <div>
                 <span>Livrables</span>
-                <strong>
-                  {indicateurs.nombreLivrables ?? livrables.length}
-                </strong>
+                <strong>{indicateurs.nombreLivrables ?? livrables.length}</strong>
               </div>
             </div>
 
@@ -448,12 +536,21 @@ export default function SuiviEvaluationPage() {
                 <strong>{indicateurs.niveauRisque || "NON DÉFINI"}</strong>
               </div>
             </div>
+
+            <div className="stat-card">
+              <CheckCircle size={24} />
+              <div>
+                <span>Statut projet</span>
+                <strong>{indicateurs.statutProjet || "EN_COURS"}</strong>
+                <br />
+                <Badge className={projetClass(indicateurs.statutProjet)}>
+                  {indicateurs.statutProjet || "EN_COURS"}
+                </Badge>
+              </div>
+            </div>
           </div>
 
-          <Card
-            title="Rapports PDF / Excel"
-            subtitle="Génération automatique du rapport complet du projet."
-          >
+          <Card title="Rapports PDF / Excel" subtitle="Rapport complet du projet.">
             <div className="actions">
               <button
                 type="button"
@@ -480,10 +577,7 @@ export default function SuiviEvaluationPage() {
       )}
 
       {selected && (
-        <Card
-          title="Travaux déposés par l’étudiant"
-          subtitle="Livrables liés à cet encadrement."
-        >
+        <Card title="Travaux déposés par l’étudiant" subtitle="Livrables liés.">
           {livrables.length === 0 ? (
             <Empty text="Aucun livrable déposé pour ce projet." />
           ) : (
@@ -493,7 +587,6 @@ export default function SuiviEvaluationPage() {
                   <div className="suivi-head">
                     <div>
                       <h3>{livrable.typeLivrable || "Livrable"}</h3>
-
                       <p>
                         Version : v{livrable.version || 1} — Statut :{" "}
                         {livrable.statut || "-"}
@@ -504,10 +597,6 @@ export default function SuiviEvaluationPage() {
                       <Badge className={statutClass(livrable.statut)}>
                         {livrable.statut || "NON DÉFINI"}
                       </Badge>
-
-                      {estEnRetard(livrable) && (
-                        <Badge className="badge-danger">En retard</Badge>
-                      )}
 
                       <Badge>
                         {livrable.note !== null && livrable.note !== undefined
@@ -520,9 +609,11 @@ export default function SuiviEvaluationPage() {
                   <div className="meta">
                     <span>
                       {livrable.nomFichierOriginal ||
+                        livrable.nomFichierStocke ||
                         livrable.nomFichier ||
                         "Fichier"}
                     </span>
+
                     <span>{formatDate(livrable.dateDepot)}</span>
                   </div>
 
@@ -552,11 +643,9 @@ export default function SuiviEvaluationPage() {
                   min="0"
                   max="100"
                   value={form.avancementPourcentage}
+                  disabled={loading}
                   onChange={(e) =>
-                    setForm({
-                      ...form,
-                      avancementPourcentage: e.target.value,
-                    })
+                    setForm({ ...form, avancementPourcentage: e.target.value })
                   }
                 />
               </div>
@@ -568,6 +657,7 @@ export default function SuiviEvaluationPage() {
                   min="0"
                   max="20"
                   value={form.qualiteTravail}
+                  disabled={loading}
                   onChange={(e) =>
                     setForm({ ...form, qualiteTravail: e.target.value })
                   }
@@ -581,6 +671,7 @@ export default function SuiviEvaluationPage() {
                   min="0"
                   max="20"
                   value={form.respectDelais}
+                  disabled={loading}
                   onChange={(e) =>
                     setForm({ ...form, respectDelais: e.target.value })
                   }
@@ -594,11 +685,9 @@ export default function SuiviEvaluationPage() {
                   min="0"
                   max="20"
                   value={form.participationEtudiant}
+                  disabled={loading}
                   onChange={(e) =>
-                    setForm({
-                      ...form,
-                      participationEtudiant: e.target.value,
-                    })
+                    setForm({ ...form, participationEtudiant: e.target.value })
                   }
                 />
               </div>
@@ -607,6 +696,7 @@ export default function SuiviEvaluationPage() {
                 <label>Observations</label>
                 <textarea
                   value={form.observations}
+                  disabled={loading}
                   onChange={(e) =>
                     setForm({ ...form, observations: e.target.value })
                   }
@@ -618,6 +708,7 @@ export default function SuiviEvaluationPage() {
                 <label>Recommandations</label>
                 <textarea
                   value={form.recommandations}
+                  disabled={loading}
                   onChange={(e) =>
                     setForm({ ...form, recommandations: e.target.value })
                   }
@@ -640,11 +731,9 @@ export default function SuiviEvaluationPage() {
                   min="0"
                   max="20"
                   value={evalForm.noteGlobale}
+                  disabled={loading}
                   onChange={(e) =>
-                    setEvalForm({
-                      ...evalForm,
-                      noteGlobale: e.target.value,
-                    })
+                    setEvalForm({ ...evalForm, noteGlobale: e.target.value })
                   }
                 />
               </div>
@@ -653,11 +742,9 @@ export default function SuiviEvaluationPage() {
                 <label>Appréciation</label>
                 <textarea
                   value={evalForm.appreciation}
+                  disabled={loading}
                   onChange={(e) =>
-                    setEvalForm({
-                      ...evalForm,
-                      appreciation: e.target.value,
-                    })
+                    setEvalForm({ ...evalForm, appreciation: e.target.value })
                   }
                 />
               </div>
@@ -666,11 +753,9 @@ export default function SuiviEvaluationPage() {
                 <label>Points forts</label>
                 <textarea
                   value={evalForm.pointsForts}
+                  disabled={loading}
                   onChange={(e) =>
-                    setEvalForm({
-                      ...evalForm,
-                      pointsForts: e.target.value,
-                    })
+                    setEvalForm({ ...evalForm, pointsForts: e.target.value })
                   }
                 />
               </div>
@@ -679,11 +764,9 @@ export default function SuiviEvaluationPage() {
                 <label>Points à améliorer</label>
                 <textarea
                   value={evalForm.pointsAAmeliorer}
+                  disabled={loading}
                   onChange={(e) =>
-                    setEvalForm({
-                      ...evalForm,
-                      pointsAAmeliorer: e.target.value,
-                    })
+                    setEvalForm({ ...evalForm, pointsAAmeliorer: e.target.value })
                   }
                 />
               </div>
@@ -706,9 +789,7 @@ export default function SuiviEvaluationPage() {
                 <div className="suivi-head">
                   <div>
                     <strong>{suivi.avancementPourcentage ?? 0}%</strong>
-                    <span className="progress-label">
-                      Progression du projet
-                    </span>
+                    <span className="progress-label">Progression du projet</span>
                   </div>
 
                   <Badge className={risqueClass(suivi.niveauRisque)}>
@@ -722,10 +803,7 @@ export default function SuiviEvaluationPage() {
                     style={{
                       width: `${Math.min(
                         100,
-                        Math.max(
-                          0,
-                          Number(suivi.avancementPourcentage || 0)
-                        )
+                        Math.max(0, Number(suivi.avancementPourcentage || 0))
                       )}%`,
                     }}
                   />
@@ -734,9 +812,7 @@ export default function SuiviEvaluationPage() {
                 <div className="meta">
                   <span>Qualité : {suivi.qualiteTravail ?? 0}/20</span>
                   <span>Délais : {suivi.respectDelais ?? 0}/20</span>
-                  <span>
-                    Participation : {suivi.participationEtudiant ?? 0}/20
-                  </span>
+                  <span>Participation : {suivi.participationEtudiant ?? 0}/20</span>
                   <span>{formatDate(suivi.dateSuivi)}</span>
                 </div>
 
@@ -744,8 +820,7 @@ export default function SuiviEvaluationPage() {
 
                 {suivi.recommandations && (
                   <p>
-                    <strong>Recommandations :</strong>{" "}
-                    {suivi.recommandations}
+                    <strong>Recommandations :</strong> {suivi.recommandations}
                   </p>
                 )}
               </div>
@@ -754,7 +829,7 @@ export default function SuiviEvaluationPage() {
         )}
       </Card>
 
-      <Card title="Évaluations" subtitle="Évaluations enregistrées pour ce projet.">
+      <Card title="Évaluations" subtitle="Évaluations enregistrées.">
         {evaluations.length === 0 ? (
           <Empty text="Aucune évaluation disponible." />
         ) : (
@@ -777,8 +852,7 @@ export default function SuiviEvaluationPage() {
 
                 {evaluation.pointsForts && (
                   <p>
-                    <strong>Points forts :</strong>{" "}
-                    {evaluation.pointsForts}
+                    <strong>Points forts :</strong> {evaluation.pointsForts}
                   </p>
                 )}
 
@@ -790,9 +864,7 @@ export default function SuiviEvaluationPage() {
                 )}
 
                 <div className="meta">
-                  <span>
-                    {evaluation.enseignantNomComplet || "Enseignant"}
-                  </span>
+                  <span>{evaluation.enseignantNomComplet || "Enseignant"}</span>
                   <span>{formatDate(evaluation.dateEvaluation)}</span>
                 </div>
               </div>
@@ -819,11 +891,7 @@ export default function SuiviEvaluationPage() {
                   <span>{action.acteurNomComplet || "Utilisateur"}</span>
                   <span>{action.acteurRole || ""}</span>
                   <span>
-                    {formatDate(
-                      action.dateAction ||
-                        action.dateCreation ||
-                        action.date
-                    )}
+                    {formatDate(action.dateAction || action.dateCreation || action.date)}
                   </span>
                 </div>
               </div>
